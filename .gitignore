@@ -1,0 +1,9 @@
+*.rsc
+*.tar*
+*.env*
+*.key
+*.pem
+*.log
+*.db
+domainroute
+local/

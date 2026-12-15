@@ -1,0 +1,4 @@
+# Дополнительное удержание, категория, доменные суффиксы
+6h YouTube googlevideo.com youtube.com youtube-nocookie.com ytimg.com youtu.be ggpht.com youtubei.googleapis.com youtube.googleapis.com youtubeembeddedplayer.googleapis.com yt.be
+3h X x.com twitter.com twimg.com t.co
+1h OpenAI chatgpt.com openai.com oaistatic.com oaiusercontent.com sora.com chat.com oaistatsig.com featuregates.org statsigapi.net chatgpt.livekit.cloud
