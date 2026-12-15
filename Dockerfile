@@ -9,6 +9,6 @@ COPY --from=build /domainroute /app/domainroute
 COPY domains.txt /app/domains.txt
 FROM scratch
 COPY --from=rootfs / /
-WORKDIR /app
+ENV POLICY=/app/domains.txt
 USER 65532:65532
 ENTRYPOINT ["/app/domainroute"]
