@@ -62,6 +62,23 @@ func TestDNS(t *testing.T) {
 				t.Fatal(network, name, e, reply)
 			}
 		}
+		if network != "udp" {
+			continue
+		}
+		client := &dns.Client{Net: network}
+		normal := &controller{routes: map[netip.Addr]lease{}, lab: &runtimeState{normal: sock.LocalAddr().String()}}
+		// A separate listener avoids changing the handler while the server is running.
+		p, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxyServer := &dns.Server{PacketConn: p, Handler: proxy(r, normal, netip.MustParseAddr("127.0.0.1"), "127.0.0.1:1")}
+		go proxyServer.ActivateAndServe()
+		reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("other.example.", dns.TypeA), p.LocalAddr().String())
+		proxyServer.Shutdown()
+		if err != nil || reply.Rcode != dns.RcodeSuccess || len(normal.routes) != 0 {
+			t.Fatal("unmatched should pass without BGP", reply, err)
+		}
 	}
 	c.Lock()
 	defer c.Unlock()

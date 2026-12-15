@@ -4,14 +4,14 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"html/template"
 	"log"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -51,7 +51,7 @@ func (r rules) load(path string, registry bool) error {
 			return fmt.Errorf("expected one domain per line")
 		}
 		for _, d := range fields {
-			d = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(d, "*."), "."))
+			d = suffix(d)
 			if _, ok := dns.IsDomainName(d); !ok || !strings.Contains(d, ".") || net.ParseIP(d) != nil {
 				return fmt.Errorf("invalid suffix %q", d)
 			}
@@ -80,6 +80,10 @@ func answers(q string, msg *dns.Msg) map[netip.Addr]uint32 {
 				continue
 			}
 			switch v := rr.(type) {
+			case *dns.HTTPS:
+				hints(&v.SVCB, out)
+			case *dns.SVCB:
+				hints(v, out)
 			case *dns.CNAME:
 				next = v.Target
 			case *dns.A:
@@ -96,6 +100,20 @@ func answers(q string, msg *dns.Msg) map[netip.Addr]uint32 {
 	}
 	return out
 }
+func hints(record *dns.SVCB, out map[netip.Addr]uint32) {
+	if record.Priority == 0 {
+		return
+	}
+	for _, field := range record.Value {
+		if hints, ok := field.(*dns.SVCBIPv4Hint); ok {
+			for _, raw := range hints.Hint {
+				if ip, valid := netip.AddrFromSlice(raw.To4()); valid && public(ip) {
+					out[ip] = record.Hdr.Ttl
+				}
+			}
+		}
+	}
+}
 
 type lease struct {
 	Domain, Group string
@@ -106,6 +124,8 @@ type controller struct {
 	sync.Mutex
 	routes map[netip.Addr]lease
 	bgp    *speaker
+	lab    *runtimeState
+	dirty  bool
 }
 
 func (c *controller) learn(ip netip.Addr, l lease) error {
@@ -117,7 +137,7 @@ func (c *controller) learn(ip netip.Addr, l lease) error {
 	}
 	l.id = old.id
 	if !ok {
-		if len(c.routes) >= 10000 {
+		if len(c.routes) >= routeLimit {
 			return fmt.Errorf("route limit")
 		}
 		if c.bgp != nil {
@@ -129,6 +149,7 @@ func (c *controller) learn(ip netip.Addr, l lease) error {
 		}
 	}
 	c.routes[ip] = l
+	c.dirty = true
 	return nil
 }
 func (c *controller) expire(now time.Time) {
@@ -143,6 +164,7 @@ func (c *controller) expire(now time.Time) {
 				}
 			}
 			delete(c.routes, ip)
+			c.dirty = true
 		}
 	}
 }
@@ -155,28 +177,56 @@ func proxy(r rules, c *controller, client netip.Addr, up string) dns.HandlerFunc
 			return
 		}
 		q := m.Question[0]
-		p, ok := r.match(q.Name)
-		if !ok || q.Qclass != dns.ClassINET || q.Qtype == dns.TypeAXFR || q.Qtype == dns.TypeIXFR {
+		p, matched := r.match(q.Name)
+		ev := event{At: time.Now().UTC(), Name: q.Name, Kind: dns.Type(q.Qtype).String(), Result: "Отказ"}
+		if c.lab != nil {
+			defer func() { c.lab.record(ev) }()
+			p, matched = c.lab.classify(q.Name, p, matched)
+			if !matched && c.lab.normal != "" {
+				ev.Server = c.lab.normal
+			}
+		}
+		if (!matched && ev.Server == "") || q.Qclass != dns.ClassINET || q.Qtype == dns.TypeAXFR || q.Qtype == dns.TypeIXFR {
 			fail(dns.RcodeRefused)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		reply, _, err := (&dns.Client{Net: "udp"}).ExchangeContext(ctx, m, up)
-		if err == nil && reply.Truncated {
-			reply, _, err = (&dns.Client{Net: "tcp"}).ExchangeContext(ctx, m, up)
+		if matched {
+			ev.Server = up
+			ev.Group = p.group
+		} else {
+			ev.Group = "Обычный DNS"
 		}
+		reply, err := exchange(ctx, m, ev.Server)
+		ev.Result = "Ошибка upstream"
 		if err != nil || !reply.Response || len(reply.Question) != 1 || reply.Question[0] != q || reply.Truncated {
 			fail(dns.RcodeServerFailure)
 			return
 		}
-		if reply.Rcode == dns.RcodeSuccess && q.Qtype == dns.TypeA {
+		ev.Result = dns.RcodeToString[reply.Rcode]
+		for _, rr := range reply.Answer {
+			if cn, ok := rr.(*dns.CNAME); ok {
+				ev.Aliases = append(ev.Aliases, cn.Target)
+			}
+		}
+		if reply.Rcode == dns.RcodeSuccess && (q.Qtype == dns.TypeA || q.Qtype == dns.TypeHTTPS || q.Qtype == dns.TypeSVCB) {
 			for ip, ttl := range answers(q.Name, reply) {
+				ev.IPs = append(ev.IPs, fmt.Sprintf("%s (%ds)", ip, ttl))
+				if !matched {
+					continue
+				}
 				if err := c.learn(ip, lease{Domain: q.Name, Group: p.group, Until: time.Now().Add(time.Duration(ttl)*time.Second + p.extra)}); err != nil {
+					ev.Result = "Ошибка маршрута: " + err.Error()
 					log.Print(err)
 					fail(dns.RcodeServerFailure)
 					return
 				}
+			}
+			if len(ev.IPs) == 0 {
+				ev.Result += " · нет публичных IPv4"
+			} else if matched {
+				ev.Result += " · учтено в локальной таблице"
 			}
 		}
 		if w.RemoteAddr().Network() == "udp" {
@@ -189,12 +239,6 @@ func proxy(r rules, c *controller, client netip.Addr, up string) dns.HandlerFunc
 		w.WriteMsg(reply)
 	}
 }
-
-var page = template.Must(template.New("ru").Parse(`<!doctype html><html lang="ru"><meta charset="utf-8"><title>DomainRoute</title>
-<style>body{font:16px system-ui;margin:5%;background:#102131;color:#e3f2ff}td,th{padding:10px;text-align:left;border-bottom:1px solid #375166}h1{color:#58ddbf}</style>
-<h1>DomainRoute · MikroTik</h1><p>{{if .BGP}}BGP включён · локальные маршруты, установка на MikroTik не проверена{{else}}Наблюдение · BGP выключен{{end}}</p>
-<h2>Адресов: {{len .Rows}}</h2><table><tr><th>IPv4</th><th>Последнее продление</th><th>Политика</th><th>Действует до (UTC)</th></tr>
-{{range $ip,$l:=.Rows}}<tr><td>{{$ip}}</td><td>{{$l.Domain}}</td><td>{{$l.Group}}</td><td>{{$l.Until.UTC.Format "02.01 15:04:05"}}</td></tr>{{end}}</table></html>`))
 
 func env(k, fallback string) string {
 	if v := os.Getenv(k); v != "" {
@@ -212,44 +256,57 @@ func main() {
 	if err := r.load(env("POLICY", "domains.txt"), false); err != nil {
 		log.Fatal(err)
 	}
-	c := &controller{routes: map[netip.Addr]lease{}}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	lab, err := newState()
+	if err != nil {
+		log.Fatal(err)
+	}
+	c := &controller{routes: map[netip.Addr]lease{}, lab: lab}
 	if peer := os.Getenv("BGP_PEER"); peer != "" {
 		c.bgp = start(peer, os.Getenv("BGP_LOCAL"))
 	}
-	go func() {
-		for now := range time.Tick(time.Second) {
-			c.expire(now)
-		}
-	}()
+	if err := c.restore(); err != nil {
+		log.Fatal(err)
+	}
+	go lab.updateLoop(ctx)
 	token := os.Getenv("UI_TOKEN")
 	web := env("HTTP_ADDR", "127.0.0.1:8080")
 	if token == "" && web != "127.0.0.1:8080" {
 		log.Fatal("UI_TOKEN required")
 	}
-	go func() {
-		h := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			_, pass, ok := req.BasicAuth()
-			if token != "" && (!ok || pass != token) {
-				w.Header().Set("WWW-Authenticate", `Basic realm="DomainRoute"`)
-				http.Error(w, "Нет доступа", 401)
-				return
-			}
-			rows := map[string]lease{}
-			c.Lock()
-			for ip, l := range c.routes {
-				rows[ip.String()] = l
-			}
-			c.Unlock()
-			w.Header().Set("Cache-Control", "no-store")
-			page.Execute(w, map[string]any{"Rows": rows, "BGP": c.bgp != nil})
-		})
-		srv := http.Server{Addr: web, Handler: h, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
-		log.Fatal(srv.ListenAndServe())
-	}()
+	ui := c.serveUI(web, token, r)
+	var servers []*dns.Server
 	handler := proxy(r, c, netip.MustParseAddr(env("AGH_IP", "127.0.0.1")), env("UPSTREAM", "77.88.8.8:53"))
 	for _, network := range []string{"udp", "tcp"} {
 		srv := &dns.Server{Addr: env("DNS_ADDR", "127.0.0.1:5353"), Net: network, Handler: handler}
-		go func() { log.Fatal(srv.ListenAndServe()) }()
+		servers = append(servers, srv)
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+				log.Fatal(err)
+			}
+		}()
 	}
-	select {}
+	tick := time.NewTicker(time.Second)
+	save := time.NewTicker(15 * time.Second)
+	for {
+		select {
+		case now := <-tick.C:
+			c.expire(now)
+		case <-save.C:
+			c.save()
+		case <-ctx.Done():
+			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			for _, srv := range servers {
+				_ = srv.ShutdownContext(stop)
+			}
+			_ = ui.Shutdown(stop)
+			c.save()
+			if c.bgp != nil {
+				c.bgp.s.Stop()
+			}
+			return
+		}
+	}
 }

@@ -1,0 +1,28 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DomainRoute · MikroTik</title>
+<style>
+body{background:#0b1521;color:#e3edf8;font:15px/1.5 system-ui;margin:auto;max-width:1300px;padding:3vw}
+header,nav,form{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1,h2{letter-spacing:-.04em}a,strong{color:#61e5c1}small,p{color:#9bb2cb}
+section{padding:18px;border:1px solid #263d55;border-radius:16px;background:#101e2e;margin:20px 0;overflow:auto;max-height:65vh}
+input,textarea,button{padding:10px;border-radius:8px;border:1px solid #39536d;background:#0a1826;color:inherit}
+textarea{width:100%;min-height:110px}button{background:#61e5c1;color:#082321;font-weight:bold;cursor:pointer}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:9px;border-bottom:1px solid #25394e;vertical-align:top}
+th{color:#93adc9;background:#101e2e}summary{cursor:pointer}h2{margin-top:0}
+</style>
+<header><h1>DomainRoute</h1><small>0.2.0 / MikroTik</small><strong>BGP · {{.State}}</strong><span>{{len .Rows}} / {{.Limit}} IPv4</span></header>
+<nav><a href="/">Обновить</a><a href="#queries">DNS</a><a href="#routes">Маршруты</a><a href="#sources">Подписки</a><a href="#rules">Политики</a></nav>
+<p>Время UTC · {{if .Default}}Обычные запросы пересылаются без анонса{{else}}Только домены политик{{end}} · Локальная таблица не подтверждает установку в FIB MikroTik.</p>
+<form action="/"><input name="name" value="{{.Name}}" placeholder="Домен для проверки"><button>Проверить политику</button>{{if .Name}}<strong>{{.Policy}}</strong>{{end}}</form>
+<section id="queries"><h2>Последние DNS-запросы</h2>
+<table><tr><th>UTC</th><th>Домен / CNAME</th><th>Тип</th><th>Политика</th><th>IPv4 / TTL</th><th>Решение</th></tr>
+{{range .Events}}<tr><td>{{.At.Format "15:04:05"}}</td><td>{{.Name}}{{range .Aliases}}<br><small>→ {{.}}</small>{{end}}</td><td>{{.Kind}}</td><td>{{.Group}}</td><td>{{range .IPs}}{{.}}<br>{{end}}</td><td>{{.Result}}</td></tr>{{else}}<tr><td colspan="6">Запросов от AGH пока нет.</td></tr>{{end}}</table></section>
+<section id="routes"><h2>Маршруты /32</h2><table><tr><th>IPv4</th><th>Последнее продление</th><th>Политика</th><th>Действует до</th></tr>
+{{range $ip,$l:=.Rows}}<tr><td>{{$ip}}</td><td>{{$l.Domain}}</td><td>{{$l.Group}}</td><td>{{$l.Until.UTC.Format "02.01 15:04:05"}}</td></tr>{{end}}</table></section>
+<section id="sources"><h2>Подписки</h2>
+{{range .Feeds}}<p>{{.Host}} · {{.Status}} · {{.Count}} доменов · пропущено {{.Skipped}} {{if .Count}}· {{.Updated.Format "02.01 15:04"}}{{end}}</p>{{else}}Добавьте HTTPS-адреса через SUBSCRIPTIONS.{{end}}
+{{if and .Feeds .Edit}}<form method="post" action="/refresh"><button>Обновить списки</button></form>{{end}}</section>
+<section id="rules"><h2>Свои политики</h2>
+{{if .Edit}}<p>Строка: дополнительное время, категория, доменные суффиксы. Например: 2h Media example.org. Для исключения: 0s DIRECT example.org. Изменения действуют на новые ответы и не отменяют уже выданные маршруты.</p>
+<form method="post" action="/custom"><textarea name="text">{{.Text}}</textarea><button>Сохранить</button></form>
+{{else}}Для записи нужны DATA_DIR и UI_TOKEN.{{end}}</section></html>
