@@ -1,13 +1,42 @@
 package main
 
 import (
+	"context"
 	"github.com/miekg/dns"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestFeedFailurePreservesCache(t *testing.T) {
+	body := "one.example\ntwo.example\nthree.example\n"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	old := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	defer func() { http.DefaultTransport = old }()
+	f, err := download(context.Background(), feed{source: srv.URL, path: filepath.Join(t.TempDir(), "cache")})
+	if err != nil || f.Count != 3 {
+		t.Fatal(f.Count, err)
+	}
+	original := body
+	body = "one.example\n"
+	next, err := download(context.Background(), f)
+	if err == nil || next.Count != 3 {
+		t.Fatal("accepted truncated subscription")
+	}
+	data, err := os.ReadFile(f.path)
+	if err != nil || string(data) != original {
+		t.Fatal("lost cache", err)
+	}
+}
 
 func TestHints(t *testing.T) {
 	m := new(dns.Msg)

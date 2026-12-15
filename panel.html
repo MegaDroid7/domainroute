@@ -10,7 +10,7 @@ textarea{width:100%;min-height:110px}button{background:#61e5c1;color:#082321;fon
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:9px;border-bottom:1px solid #25394e;vertical-align:top}
 th{color:#93adc9;background:#101e2e}summary{cursor:pointer}h2{margin-top:0}
 </style>
-<header><h1>DomainRoute</h1><small>0.2.0 / MikroTik</small><strong>BGP · {{.State}}</strong><span>{{len .Rows}} / {{.Limit}} IPv4</span></header>
+<header><h1>DomainRoute</h1><small>0.2.1 / MikroTik</small><strong>BGP · {{.State}}</strong><span>{{len .Rows}} / {{.Limit}} IPv4</span></header>
 <nav><a href="/">Обновить</a><a href="#queries">DNS</a><a href="#routes">Маршруты</a><a href="#sources">Подписки</a><a href="#rules">Политики</a></nav>
 <p>Время UTC · {{if .Default}}Обычные запросы пересылаются без анонса{{else}}Только домены политик{{end}} · Локальная таблица не подтверждает установку в FIB MikroTik.</p>
 <form action="/"><input name="name" value="{{.Name}}" placeholder="Домен для проверки"><button>Проверить политику</button>{{if .Name}}<strong>{{.Policy}}</strong>{{end}}</form>

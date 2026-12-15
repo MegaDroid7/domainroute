@@ -140,13 +140,13 @@ func (c *controller) learn(ip netip.Addr, l lease) error {
 		if len(c.routes) >= routeLimit {
 			return fmt.Errorf("route limit")
 		}
-		if c.bgp != nil {
-			id, err := c.bgp.add(ip)
-			if err != nil {
-				return err
-			}
-			l.id = id
+	}
+	if c.bgp != nil && (!ok || category(l.Group) != category(old.Group)) {
+		id, err := c.bgp.add(ip, l.Group)
+		if err != nil {
+			return err
 		}
+		l.id = id
 	}
 	c.routes[ip] = l
 	c.dirty = true
@@ -247,6 +247,21 @@ func env(k, fallback string) string {
 	return fallback
 }
 func main() {
+	// RouterOS can create a root-owned volume. Only initialize this fixed mount.
+	if os.Geteuid() == 0 && os.Getenv("DATA_DIR") == "/data" {
+		if err := os.Lchown("/data", 65532, 65532); err != nil {
+			log.Fatal(err)
+		}
+		if err := syscall.Setgroups(nil); err != nil {
+			log.Fatal(err)
+		}
+		if err := syscall.Setgid(65532); err != nil {
+			log.Fatal(err)
+		}
+		if err := syscall.Setuid(65532); err != nil {
+			log.Fatal(err)
+		}
+	}
 	r := rules{}
 	if path := os.Getenv("REGISTRY"); path != "" {
 		if err := r.load(path, true); err != nil {

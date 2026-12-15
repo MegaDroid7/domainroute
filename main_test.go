@@ -98,8 +98,8 @@ func TestLocalBGP(t *testing.T) {
 	c := &controller{routes: map[netip.Addr]lease{}, bgp: b}
 	ip := netip.MustParseAddr("8.8.4.4")
 	now := time.Now()
-	for _, d := range []time.Duration{time.Hour, 3 * time.Hour, 2 * time.Hour} {
-		if err := c.learn(ip, lease{Until: now.Add(d)}); err != nil {
+	for i, d := range []time.Duration{time.Hour, 3 * time.Hour, 2 * time.Hour} {
+		if err := c.learn(ip, lease{Group: []string{"Реестр", "X", "OpenAI"}[i], Until: now.Add(d)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,6 +108,19 @@ func TestLocalBGP(t *testing.T) {
 		n := 0
 		err := b.s.ListPath(ctx, &api.ListPathRequest{Family: family}, func(d *api.Destination) {
 			if d.Prefix == "8.8.4.4/32" {
+				if len(d.Paths) != 1 {
+					t.Errorf("path count %d", len(d.Paths))
+					return
+				}
+				var tags api.CommunitiesAttribute
+				for _, attr := range d.Paths[0].Pattrs {
+					if attr.MessageIs(&tags) {
+						_ = attr.UnmarshalTo(&tags)
+					}
+				}
+				if len(tags.Communities) != 2 || tags.Communities[0] != 65010<<16|100 || tags.Communities[1] != 65010<<16|102 {
+					t.Errorf("communities %v", tags.Communities)
+				}
 				n++
 			}
 		})

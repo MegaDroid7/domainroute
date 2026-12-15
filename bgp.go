@@ -70,11 +70,27 @@ func pack(m proto.Message) *anypb.Any {
 	}
 	return v
 }
-func (b *speaker) add(ip netip.Addr) ([]byte, error) {
+func category(group string) uint32 {
+	const base = 65010 << 16
+	switch group {
+	case "YouTube":
+		return base | 101
+	case "X":
+		return base | 102
+	case "OpenAI":
+		return base | 103
+	case "Реестр":
+		return base | 104
+	default:
+		return base | 105
+	}
+}
+
+func (b *speaker) add(ip netip.Addr, group string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	path := &api.Path{Family: family, Nlri: pack(&api.IPAddressPrefix{Prefix: ip.String(), PrefixLen: 32}), Pattrs: []*anypb.Any{
-		pack(&api.OriginAttribute{Origin: 0}), pack(&api.NextHopAttribute{NextHop: b.local}), pack(&api.CommunitiesAttribute{Communities: []uint32{65010<<16 | 100}}),
+		pack(&api.OriginAttribute{Origin: 0}), pack(&api.NextHopAttribute{NextHop: b.local}), pack(&api.CommunitiesAttribute{Communities: []uint32{65010<<16 | 100, category(group)}}),
 	}}
 	resp, err := b.s.AddPath(ctx, &api.AddPathRequest{Path: path})
 	if err != nil {
