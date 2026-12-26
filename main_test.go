@@ -37,9 +37,16 @@ func TestDNS(t *testing.T) {
 	})}
 	go up.ActivateAndServe()
 	defer up.Shutdown()
+	clients, err := allowedClient("127.0.0.1, 10.0.0.2")
+	if err != nil || len(clients) != 2 {
+		t.Fatal(err, clients)
+	}
+	if _, err := allowedClient("127.0.0.1, bad"); err == nil {
+		t.Fatal("invalid client accepted")
+	}
 	c := &controller{routes: map[netip.Addr]lease{}}
 	for _, network := range []string{"tcp", "udp"} {
-		s := &dns.Server{Handler: proxy(r, c, netip.MustParseAddr("127.0.0.1"), sock.LocalAddr().String())}
+		s := &dns.Server{Handler: proxy(r, c, clients, sock.LocalAddr().String())}
 		var address string
 		if network == "tcp" {
 			s.Listener, err = net.Listen("tcp", "127.0.0.1:0")
@@ -72,7 +79,7 @@ func TestDNS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		proxyServer := &dns.Server{PacketConn: p, Handler: proxy(r, normal, netip.MustParseAddr("127.0.0.1"), "127.0.0.1:1")}
+		proxyServer := &dns.Server{PacketConn: p, Handler: proxy(r, normal, clients, "127.0.0.1:1")}
 		go proxyServer.ActivateAndServe()
 		reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("other.example.", dns.TypeA), p.LocalAddr().String())
 		proxyServer.Shutdown()

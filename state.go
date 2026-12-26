@@ -21,8 +21,8 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// Keep headroom under the RouterOS lab peer's 1000-prefix limit.
-const routeLimit = 950
+// Headroom under the RouterOS input prefix limit of 5000.
+const routeLimit = 4000
 const feedLimit = 80 << 20
 
 type feed struct {

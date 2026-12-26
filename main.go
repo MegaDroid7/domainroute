@@ -168,11 +168,26 @@ func (c *controller) expire(now time.Time) {
 		}
 	}
 }
-func proxy(r rules, c *controller, client netip.Addr, up string) dns.HandlerFunc {
+func allowedClient(raw string) (map[netip.Addr]struct{}, error) {
+	out := map[netip.Addr]struct{}{}
+	for _, item := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		ip, err := netip.ParseAddr(item)
+		if err != nil || !ip.Is4() {
+			return nil, fmt.Errorf("AGH_IP: %s", item)
+		}
+		out[ip.Unmap()] = struct{}{}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("AGH_IP is empty")
+	}
+	return out, nil
+}
+func proxy(r rules, c *controller, clients map[netip.Addr]struct{}, up string) dns.HandlerFunc {
 	return func(w dns.ResponseWriter, m *dns.Msg) {
 		fail := func(code int) { w.WriteMsg(new(dns.Msg).SetRcode(m, code)) }
 		from, err := netip.ParseAddrPort(w.RemoteAddr().String())
-		if err != nil || from.Addr().Unmap() != client || len(m.Question) != 1 || m.Opcode != dns.OpcodeQuery || m.Response {
+		_, allowed := clients[from.Addr().Unmap()]
+		if err != nil || !allowed || len(m.Question) != 1 || m.Opcode != dns.OpcodeQuery || m.Response {
 			fail(dns.RcodeRefused)
 			return
 		}
@@ -292,7 +307,11 @@ func main() {
 	}
 	ui := c.serveUI(web, token, r)
 	var servers []*dns.Server
-	handler := proxy(r, c, netip.MustParseAddr(env("AGH_IP", "127.0.0.1")), env("UPSTREAM", "77.88.8.8:53"))
+	clients, err := allowedClient(env("AGH_IP", "127.0.0.1"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	handler := proxy(r, c, clients, env("UPSTREAM", "77.88.8.8:53"))
 	for _, network := range []string{"udp", "tcp"} {
 		srv := &dns.Server{Addr: env("DNS_ADDR", "127.0.0.1:5353"), Net: network, Handler: handler}
 		servers = append(servers, srv)
