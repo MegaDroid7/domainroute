@@ -85,6 +85,13 @@ func (c *controller) serveUI(web, token string, r rules) *http.Server {
 				return
 			}
 			switch req.URL.Path {
+			case "/ips":
+				if err := c.ips.edit(req.PostForm); err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+				http.Redirect(w, req, "/#ips", 303)
+				return
 			case "/refresh":
 				select {
 				case s.refresh <- struct{}{}:
@@ -107,7 +114,9 @@ func (c *controller) serveUI(web, token string, r rules) *http.Server {
 			return
 		}
 		rows := map[string]lease{}
+		var pinned int
 		c.Lock()
+		pinned = len(c.pinned)
 		for ip, l := range c.routes {
 			rows[ip.String()] = l
 		}
@@ -121,13 +130,21 @@ func (c *controller) serveUI(web, token string, r rules) *http.Server {
 		if s.dir != "" {
 			text, _ = os.ReadFile(filepath.Join(s.dir, "custom.txt"))
 		}
-	name := suffix(req.URL.Query().Get("name"))
+		name := suffix(req.URL.Query().Get("name"))
 		p, match := r.match(name)
 		p, match = s.classify(name, p, match)
 		if !match {
 			p.group = "Без маршрута"
 		}
 		data := map[string]any{"State": c.peerState(), "Limit": routeLimit, "Rows": rows, "Feeds": feeds, "Events": events, "Edit": s.dir != "" && token != "", "Text": string(text), "Name": name, "Policy": p.group, "Default": s.normal != ""}
+		m := c.ips
+		m.Lock()
+		data["IPFeeds"] = slices.Clone(m.feeds)
+		data["IPCount"] = len(m.want)
+		data["IPLimit"] = m.limit
+		data["Pinned"] = pinned
+		data["IPError"] = m.problem
+		m.Unlock()
 		if err := page.Execute(w, data); err != nil {
 			log.Print(err)
 		}

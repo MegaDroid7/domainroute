@@ -119,3 +119,77 @@ func TestExternalFeed(t *testing.T) {
 	}
 	t.Logf("unique %d skipped %d", len(names), skipped)
 }
+func TestURLHosts(t *testing.T) {
+	n, b, e := parseFeed(strings.NewReader(strings.Repeat("https://EXAMPLE.org:443/x?q=2\nhttp://example.org/a\n", 15) + "ftp://test.org/a\nhttps://user@example.net/\nhttps://127.0.0.1/x\n"))
+	if e != nil || b != 3 || len(n) != 1 || n[0] != "example.org" {
+		t.Fatal(n, b, e)
+	}
+	d := t.TempDir()
+	m, e := newIPs(d)
+	if e != nil || len(m.feeds) != 1 || !m.feeds[0].Disabled || m.feeds[0].URL != afBase+"ip.lst" {
+		t.Fatal(e)
+	}
+	t.Setenv("SUBSCRIPTIONS", "")
+	os.Unsetenv("SUBSCRIPTIONS")
+	if len(subscriptions(d)) != 2 || len(subscriptions("")) != 0 {
+		t.Fatal("defaults")
+	}
+	t.Setenv("SUBSCRIPTIONS", "")
+	if len(subscriptions(d)) != 0 {
+		t.Fatal("empty override")
+	}
+}
+func TestAFLists(t *testing.T) {
+	dir := os.Getenv("TEST_AF")
+	if dir == "" {
+		t.Skip()
+	}
+	for _, k := range []string{"urls", "ip"} {
+		f, e := os.Open(dir + "/" + k + ".lst")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer f.Close()
+		if k == "urls" {
+			n, b, e := parseFeed(f)
+			t.Log(len(n), b, e)
+			if e != nil {
+				t.Fatal(e)
+			}
+		} else {
+			m := ipManager{}
+			n, b, e := m.parse(f)
+			t.Log(len(n), b, e)
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+}
+func TestSinkhole(t *testing.T) {
+	m := new(dns.Msg)
+	for _, s := range []string{"ad.test. 30 IN A 0.0.0.0", "ad.test. 30 IN HTTPS 1 . ipv4hint=0.0.0.0", "ad.test. 30 IN SVCB 1 . ipv4hint=0.0.0.0"} {
+		rr, e := dns.NewRR(s)
+		if e != nil {
+			t.Fatal(e)
+		}
+		m.Answer = append(m.Answer, rr)
+	}
+	if len(answers("ad.test.", m)) != 0 {
+		t.Fatal("sinkhole")
+	}
+	c := &controller{ips: &ipManager{deny: []netip.Prefix{netip.MustParsePrefix("9.9.9.9/32")}}, routes: map[netip.Addr]lease{}}
+	for _, ip := range []string{"0.0.0.0", "9.9.9.9", "127.0.0.1"} {
+		if e := c.learn(netip.MustParseAddr(ip), lease{}); e != nil || len(c.routes) != 0 {
+			t.Fatal(ip)
+		}
+	}
+	for _, p := range []string{"0.0.0.0/0", "0.0.0.0/32", "8.8.0.0/15", "10.0.0.0/16"} {
+		if new(speaker).set(netip.MustParsePrefix(p), ipCommunity) == nil {
+			t.Fatal(p)
+		}
+	}
+	if new(speaker).set(netip.MustParsePrefix("8.8.0.0/16"), category("X")) == nil {
+		t.Fatal("DNS subnet")
+	}
+}

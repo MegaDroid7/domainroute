@@ -118,7 +118,6 @@ func hints(record *dns.SVCB, out map[netip.Addr]uint32) {
 type lease struct {
 	Domain, Group string
 	Until         time.Time
-	id            []byte
 }
 type controller struct {
 	sync.Mutex
@@ -126,27 +125,31 @@ type controller struct {
 	bgp    *speaker
 	lab    *runtimeState
 	dirty  bool
+	ips    *ipManager
+	pinned map[netip.Prefix]bool
 }
 
 func (c *controller) learn(ip netip.Addr, l lease) error {
+	if !c.allowed(ip) {
+		return nil
+	}
 	c.Lock()
 	defer c.Unlock()
 	old, ok := c.routes[ip]
 	if ok && !l.Until.After(old.Until) {
 		return nil
 	}
-	l.id = old.id
+	p := netip.PrefixFrom(ip, 32)
 	if !ok {
 		if len(c.routes) >= routeLimit {
 			return fmt.Errorf("route limit")
 		}
 	}
-	if c.bgp != nil && (!ok || category(l.Group) != category(old.Group)) {
-		id, err := c.bgp.add(ip, l.Group)
+	if c.bgp != nil && !c.pinned[p] && (!ok || category(l.Group) != category(old.Group)) {
+		err := c.bgp.set(p, category(l.Group))
 		if err != nil {
 			return err
 		}
-		l.id = id
 	}
 	c.routes[ip] = l
 	c.dirty = true
@@ -157,8 +160,9 @@ func (c *controller) expire(now time.Time) {
 	defer c.Unlock()
 	for ip, l := range c.routes {
 		if !now.Before(l.Until) {
-			if c.bgp != nil {
-				if err := c.bgp.remove(l.id); err != nil {
+			p := netip.PrefixFrom(ip, 32)
+			if c.bgp != nil && !c.pinned[p] {
+				if err := c.bgp.set(p, 0); err != nil {
 					log.Print(err)
 					continue
 				}
@@ -227,6 +231,10 @@ func proxy(r rules, c *controller, clients map[netip.Addr]struct{}, up string) d
 		}
 		if reply.Rcode == dns.RcodeSuccess && (q.Qtype == dns.TypeA || q.Qtype == dns.TypeHTTPS || q.Qtype == dns.TypeSVCB) {
 			for ip, ttl := range answers(q.Name, reply) {
+				if !c.allowed(ip) {
+					ev.Result += " · исключён " + ip.String()
+					continue
+				}
 				ev.IPs = append(ev.IPs, fmt.Sprintf("%s (%ds)", ip, ttl))
 				if !matched {
 					continue
@@ -315,9 +323,16 @@ func main() {
 	if peer := os.Getenv("BGP_PEER"); peer != "" {
 		c.bgp = start(peer, os.Getenv("BGP_LOCAL"))
 	}
+	c.ips, err = newIPs(lab.dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	if err := c.restore(); err != nil {
 		log.Fatal(err)
 	}
+	c.pinned = make(map[netip.Prefix]bool)
+	go c.ipLoop(ctx)
 	go lab.updateLoop(ctx)
 	token := os.Getenv("UI_TOKEN")
 	web := env("HTTP_ADDR", "127.0.0.1:8080")
@@ -354,6 +369,7 @@ func main() {
 				_ = srv.ShutdownContext(stop)
 			}
 			_ = ui.Shutdown(stop)
+			<-c.ips.done
 			c.save()
 			if c.bgp != nil {
 				c.bgp.s.Stop()
@@ -361,4 +377,7 @@ func main() {
 			return
 		}
 	}
+}
+func (c *controller) allowed(ip netip.Addr) bool {
+	return public(ip) && (c.ips == nil || c.ips.safe(netip.PrefixFrom(ip, 32)))
 }

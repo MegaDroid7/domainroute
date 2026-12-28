@@ -10,17 +10,27 @@ textarea{width:100%;min-height:110px}button{background:#61e5c1;color:#082321;fon
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:9px;border-bottom:1px solid #25394e;vertical-align:top}
 th{color:#93adc9;background:#101e2e}summary{cursor:pointer}h2{margin-top:0}
 </style>
-<header><h1>DomainRoute</h1><small>0.2.1 / MikroTik</small><strong>BGP · {{.State}}</strong><span>{{len .Rows}} / {{.Limit}} IPv4</span></header>
-<nav><a href="/">Обновить</a><a href="#queries">DNS</a><a href="#routes">Маршруты</a><a href="#sources">Подписки</a><a href="#rules">Политики</a></nav>
+<header><h1>DomainRoute</h1><small>0.4.0 / MikroTik</small><strong>BGP · {{.State}}</strong><span>{{len .Rows}} / {{.Limit}} IPv4</span></header>
+<nav><a href="/">Обновить</a><a href="#queries">DNS</a><a href="#routes">Маршруты</a><a href="#sources">Подписки</a><a href="#rules">Политики</a><a href="#ips">IP / CIDR</a></nav>
 <p>Время UTC · {{if .Default}}Обычные запросы пересылаются без анонса{{else}}Только домены политик{{end}} · Локальная таблица не подтверждает установку в FIB MikroTik.</p>
 <form action="/"><input name="name" value="{{.Name}}" placeholder="Домен для проверки"><button>Проверить политику</button>{{if .Name}}<strong>{{.Policy}}</strong>{{end}}</form>
+<section id="ips"><h2>Подписки IP / CIDR</h2>
+<strong>{{.IPCount}} / {{.IPLimit}} уникальных префиксов</strong> · применено локально: {{.Pinned}} · <a href="/#ips">Проверить статус</a>
+{{if .IPError}}<p role="alert">{{.IPError}}</p>{{end}}
+<p>Один IPv4 или CIDR /16–/32 на строку. Только доверенные источники: маршруты действуют без DNS. При ошибке сохраняется последняя успешная версия.</p>
+{{if .Edit}}<form method="post" action="/ips"><input type="url" name="source" required placeholder="https://example.org/ips.txt" size="36" aria-label="Источник"><label>Каждые <input type="number" name="minutes" min="5" max="10080" value="360" required> мин</label><button name="op" value="add">Добавить</button></form>{{else}}Для управления нужны DATA_DIR и UI_TOKEN.{{end}}
+{{range .IPFeeds}}<hr><strong>{{if .Disabled}}Отключено{{else}}{{.Status}}{{end}}</strong> · {{len .Prefixes}} префиксов · пропущено: {{.Skipped}} · последняя загрузка: {{if .Updated.IsZero}}—{{else}}{{.Updated.Format "02.01.2006 15:04 UTC"}}{{end}}{{if .Freshness}} · <strong>{{.Freshness}}</strong>{{end}}
+{{if $.Edit}}<form method="post" action="/ips"><input type="hidden" name="id" value="{{.URL}}"><input type="url" name="source" value="{{.URL}}" size="36" required aria-label="URL"><label>Минуты <input type="number" min="5" max="10080" name="minutes" value="{{.Minutes}}" required></label>
+<button name="op" value="save">Сохранить</button>{{if not .Disabled}}<button name="op" value="refresh">Обновить</button>{{end}}<button name="op" value="toggle">{{if .Disabled}}Включить{{else}}Отключить{{end}}</button><details><summary>Удалить…</summary><button name="op" value="delete">Подтвердить удаление</button></details></form>{{end}}
+<details><summary>Первые 50 префиксов</summary>{{range $i,$p:=.Prefixes}}{{if ge $i 50}}{{break}}{{end}}<code>{{$p}}</code> {{end}}</details>
+{{else}}<p>IP-подписки ещё не добавлены.</p>{{end}}</section>
 <section id="queries"><h2>Последние DNS-запросы</h2>
 <table><tr><th>UTC</th><th>Домен / CNAME</th><th>Тип</th><th>Политика</th><th>IPv4 / TTL</th><th>Решение</th></tr>
 {{range .Events}}<tr><td>{{.At.Format "15:04:05"}}</td><td>{{.Name}}{{range .Aliases}}<br><small>→ {{.}}</small>{{end}}</td><td>{{.Kind}}</td><td>{{.Group}}</td><td>{{range .IPs}}{{.}}<br>{{end}}</td><td>{{.Result}}</td></tr>{{else}}<tr><td colspan="6">Запросов от AGH пока нет.</td></tr>{{end}}</table></section>
 <section id="routes"><h2>Маршруты /32</h2><table><tr><th>IPv4</th><th>Последнее продление</th><th>Политика</th><th>Действует до</th></tr>
 {{range $ip,$l:=.Rows}}<tr><td>{{$ip}}</td><td>{{$l.Domain}}</td><td>{{$l.Group}}</td><td>{{$l.Until.UTC.Format "02.01 15:04:05"}}</td></tr>{{end}}</table></section>
 <section id="sources"><h2>Подписки</h2>
-{{range .Feeds}}<p>{{.Host}} · {{.Status}} · {{.Count}} доменов · пропущено {{.Skipped}} {{if .Count}}· {{.Updated.Format "02.01 15:04"}}{{end}}</p>{{else}}Добавьте HTTPS-адреса через SUBSCRIPTIONS.{{end}}
+<p>Для URL применяется весь хост и его поддомены, не отдельная страница.</p>{{range .Feeds}}<p>{{.Host}} {{if .Freshness}}<strong>{{.Freshness}}</strong> {{end}}{{if .Stale}}<strong>Нет успешной загрузки за 3 ч</strong>{{end}} {{if not .Next.IsZero}}· проверка с {{.Next.Format "02.01 15:04"}}{{end}} · {{.Status}} · {{.Count}} доменов · пропущено {{.Skipped}} {{if .Count}}· {{.Updated.Format "02.01 15:04"}}{{end}}</p>{{else}}Добавьте HTTPS-адреса через SUBSCRIPTIONS.{{end}}
 {{if and .Feeds .Edit}}<form method="post" action="/refresh"><button>Обновить списки</button></form>{{end}}</section>
 <section id="rules"><h2>Свои политики</h2>
 {{if .Edit}}<p>Строка: дополнительное время, категория, доменные суффиксы. Например: 2h Media example.org. Для исключения: 0s DIRECT example.org. Изменения действуют на новые ответы и не отменяют уже выданные маршруты.</p>

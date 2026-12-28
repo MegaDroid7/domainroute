@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,12 +27,19 @@ const routeLimit = 4000
 const feedLimit = 80 << 20
 
 type feed struct {
+	Next           time.Time
 	Host, Status   string
 	Updated        time.Time
+	Changed        time.Time
+	Hash, Tag      string
 	Count, Skipped int
 	source, path   string
 	names          []string
 }
+
+// Freshness warns when upstream content or its release tag looks outdated.
+func (f feed) Freshness() string { return freshness(f.Tag, f.Changed) }
+
 type event struct {
 	At                                time.Time
 	Name, Kind, Group, Result, Server string
@@ -46,6 +54,15 @@ type runtimeState struct {
 	overrides   rules
 }
 
+const afBase = "https://antifilter.download/list/"
+
+func subscriptions(dir string) []string {
+	raw, set := os.LookupEnv("SUBSCRIPTIONS")
+	if !set && dir != "" {
+		return []string{afBase + "domains.lst", afBase + "urls.lst"}
+	}
+	return strings.Fields(raw)
+}
 func newState() (*runtimeState, error) {
 	s := &runtimeState{dir: os.Getenv("DATA_DIR"), normal: os.Getenv("DEFAULT_UPSTREAM"), refresh: make(chan struct{}, 1), overrides: rules{}}
 	if s.dir != "" {
@@ -60,12 +77,15 @@ func newState() (*runtimeState, error) {
 			return nil, err
 		}
 	}
-	for _, src := range strings.Fields(os.Getenv("SUBSCRIPTIONS")) {
+	for _, src := range subscriptions(s.dir) {
 		u, err := url.Parse(src)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || s.dir == "" || len(s.feeds) >= 8 {
 			return nil, fmt.Errorf("require DATA_DIR and up to 8 HTTPS subscriptions")
 		}
 		f := feed{Host: u.Hostname(), source: src, path: filepath.Join(s.dir, fmt.Sprintf("%x.lst", sha256.Sum256([]byte(src)))), Status: "Ожидание"}
+		if src == afBase+"domains.lst" || src == afBase+"urls.lst" {
+			f.Host = src[len("https://"):]
+		}
 		if file, err := os.Open(f.path); err == nil {
 			info, _ := file.Stat()
 			names, bad, e := parseFeed(file)
@@ -106,6 +126,14 @@ func parseFeed(r io.Reader) ([]string, int, error) {
 		name := strings.TrimSpace(raw)
 		if name == "" || strings.HasPrefix(name, "!") {
 			continue
+		}
+		if strings.Contains(name, "://") {
+			u, err := url.Parse(name)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+				bad++
+				continue
+			}
+			name = strings.Clone(u.Hostname())
 		}
 		name = suffix(name)
 		valid := len(name) <= 253 && strings.Contains(name, ".")
@@ -193,7 +221,8 @@ func download(ctx context.Context, f feed) (feed, error) {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
-	n, err := io.Copy(temp, io.LimitReader(resp.Body, feedLimit+1))
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(temp, h), io.LimitReader(resp.Body, feedLimit+1))
 	if err != nil || n > feedLimit {
 		return f, fmt.Errorf("feed download failed")
 	}
@@ -216,20 +245,31 @@ func download(ctx context.Context, f feed) (feed, error) {
 	f.names = names
 	f.Count = len(names)
 	f.Skipped = bad
-	f.Updated = time.Now().UTC()
+	now := time.Now().UTC()
+	if sum := hex.EncodeToString(h.Sum(nil)); sum != f.Hash {
+		f.Hash, f.Changed = sum, now
+	}
+	f.Tag = releaseTag(resp.Request.URL.Path)
+	f.Updated = now
 	f.Status = "Готово"
 	return f, nil
 }
 func (s *runtimeState) updateLoop(ctx context.Context) {
-	tick := time.NewTicker(6 * time.Hour)
+	tick := time.NewTicker(time.Minute)
+	force := true
 	defer tick.Stop()
 	for {
 		for i, f := range s.feeds {
 			if ctx.Err() != nil {
 				return
 			}
+			if !force && time.Now().Before(f.Next) {
+				continue
+			}
 			fresh, err := download(ctx, f)
+			fresh.Next = time.Now().UTC().Add(time.Hour)
 			if err != nil {
+				fresh.Next = time.Now().UTC().Add(5 * time.Minute)
 				fresh.Status = "Ошибка обновления"
 				log.Printf("subscription %s: update failed (%T)", f.Host, err)
 			}
@@ -241,7 +281,9 @@ func (s *runtimeState) updateLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			force = false
 		case <-s.refresh:
+			force = true
 		}
 	}
 }
@@ -301,7 +343,7 @@ func (c *controller) restore() error {
 		return err
 	}
 	for ip, l := range saved {
-		if !public(ip) || !l.Until.After(time.Now()) {
+		if !c.allowed(ip) || !l.Until.After(time.Now()) {
 			continue
 		}
 		if err = c.learn(ip, l); err != nil {
@@ -310,3 +352,5 @@ func (c *controller) restore() error {
 	}
 	return nil
 }
+
+func (f feed) Stale() bool { return f.Updated.IsZero() || time.Since(f.Updated) > 3*time.Hour }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/netip"
 	"strings"
@@ -86,20 +87,20 @@ func category(group string) uint32 {
 	}
 }
 
-func (b *speaker) add(ip netip.Addr, group string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	path := &api.Path{Family: family, Nlri: pack(&api.IPAddressPrefix{Prefix: ip.String(), PrefixLen: 32}), Pattrs: []*anypb.Any{
-		pack(&api.OriginAttribute{Origin: 0}), pack(&api.NextHopAttribute{NextHop: b.local}), pack(&api.CommunitiesAttribute{Communities: []uint32{65010<<16 | 100, category(group)}}),
-	}}
-	resp, err := b.s.AddPath(ctx, &api.AddPathRequest{Path: path})
-	if err != nil {
-		return nil, err
+func (b *speaker) set(p netip.Prefix, community uint32) error {
+	if community != 0 && (!new(ipManager).safe(p) || (p.Bits() != 32 && community != ipCommunity)) {
+		return errors.New("unsafe BGP announcement")
 	}
-	return resp.Uuid, nil
-}
-func (b *speaker) remove(id []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return b.s.DeletePath(ctx, &api.DeletePathRequest{Family: family, Uuid: id})
+	path := &api.Path{Family: family, Nlri: pack(&api.IPAddressPrefix{Prefix: p.Addr().String(), PrefixLen: uint32(p.Bits())}), Pattrs: []*anypb.Any{
+		pack(&api.OriginAttribute{Origin: 0}), pack(&api.NextHopAttribute{NextHop: b.local}), pack(&api.CommunitiesAttribute{Communities: []uint32{65010<<16 | 100, community}}),
+	}}
+	// Delete by NLRI: UUID lookup scans all routes in GoBGP.
+	if community == 0 {
+		path.IsWithdraw = true
+		return b.s.DeletePath(ctx, &api.DeletePathRequest{Family: family, Path: path})
+	}
+	_, err := b.s.AddPath(ctx, &api.AddPathRequest{Path: path})
+	return err
 }
