@@ -261,7 +261,26 @@ func env(k, fallback string) string {
 	}
 	return fallback
 }
+
+// Bind both sockets before dropping privileges. Serve only after initialization.
+func bindDNS(addr string) ([]*dns.Server, error) {
+	udp, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("bind DNS UDP: %w", err)
+	}
+	tcp, err := net.Listen("tcp", addr)
+	if err != nil {
+		udp.Close()
+		return nil, fmt.Errorf("bind DNS TCP: %w", err)
+	}
+	return []*dns.Server{{PacketConn: udp, Net: "udp", Addr: addr}, {Listener: tcp, Net: "tcp", Addr: addr}}, nil
+}
+
 func main() {
+	servers, err := bindDNS(env("DNS_ADDR", "127.0.0.1:5353"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	// RouterOS can create a root-owned volume. Only initialize this fixed mount.
 	if os.Geteuid() == 0 && os.Getenv("DATA_DIR") == "/data" {
 		if err := os.Lchown("/data", 65532, 65532); err != nil {
@@ -306,17 +325,16 @@ func main() {
 		log.Fatal("UI_TOKEN required")
 	}
 	ui := c.serveUI(web, token, r)
-	var servers []*dns.Server
+
 	clients, err := allowedClient(env("AGH_IP", "127.0.0.1"))
 	if err != nil {
 		log.Fatal(err)
 	}
 	handler := proxy(r, c, clients, env("UPSTREAM", "77.88.8.8:53"))
-	for _, network := range []string{"udp", "tcp"} {
-		srv := &dns.Server{Addr: env("DNS_ADDR", "127.0.0.1:5353"), Net: network, Handler: handler}
-		servers = append(servers, srv)
+	for _, srv := range servers {
+		srv.Handler = handler
 		go func() {
-			if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+			if err := srv.ActivateAndServe(); err != nil && ctx.Err() == nil {
 				log.Fatal(err)
 			}
 		}()
