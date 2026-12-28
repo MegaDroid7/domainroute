@@ -105,3 +105,15 @@ IP_EXCLUDE действует также на DNS и восстановлени�
 | DNS ответил, но нет /32 | Кэш перед прокси, DIRECT, ответ без публичного IPv4, `IP_EXCLUDE`, состояние BGP и фильтр импорта |
 | Маршрут не исчез | Дополнительное удержание, другой домен на том же IP или независимая IP-подписка |
 | Панель не запускается | Для любого `HTTP_ADDR`, отличного от `127.0.0.1:8080`, обязателен `UI_TOKEN` |
+
+### ITDog и RunetFreedom из GitHub Releases
+
+Для подключения обоих источников вместе с AntiFilter задайте `DATA_DIR` и одну строку:
+
+```sh
+SUBSCRIPTIONS="https://antifilter.download/list/domains.lst https://antifilter.download/list/urls.lst https://github.com/itdoginfo/allow-domains/releases/latest/download/geosite.dat https://github.com/runetfreedom/russia-blocked-geosite/releases/latest/download/ru-blocked.txt"
+```
+
+Используйте именно эти URL: по адресу ITDog выбирается бинарный декодер. Из `geosite.dat` читается только `RUSSIA-INSIDE` (аналог `Russia/inside-raw.lst`), из `ru-blocked.txt` — домены с префиксом `domain:`. Правила для целых TLD, в том числе `.ua`, не применяются. Обновление меняет только индекс имён. Маршрут создаётся после DNS-запроса и получения разрешённого IPv4, не при загрузке. Для режима только по DNS не включайте IP-подписки.
+
+GitHub выбирает опубликованный релиз через `latest/download`. Тег фиксируется до перехода на CDN. Для этих двух URL теги старше 48 ч, более чем на 6 ч в будущем, нераспознанные и более ранние, чем уже принятый в этом процессе, отклоняются. При ошибке сохраняется последний рабочий кеш. Время тега трактуется как UTC. Свежий тег не гарантирует изменений в списке. Тест с доступом к GitHub: `TEST_RELEASES=1 go test -run TestLiveReleases -v`.

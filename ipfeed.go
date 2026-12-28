@@ -221,6 +221,10 @@ func releaseTag(p string) string {
 
 // tagTime parses timestamp release tags such as 202612281700.
 func tagTime(tag string) (time.Time, bool) {
+	if len(tag) == 16 {
+		t, e := time.Parse("2006-01-02_15-04", tag)
+		return t, e == nil
+	}
 	if len(tag) == 12 {
 		t, e := time.Parse("200601021504", tag)
 		return t.UTC(), e == nil

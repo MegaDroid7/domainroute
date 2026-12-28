@@ -83,12 +83,18 @@ func newState() (*runtimeState, error) {
 			return nil, fmt.Errorf("require DATA_DIR and up to 8 HTTPS subscriptions")
 		}
 		f := feed{Host: u.Hostname(), source: src, path: filepath.Join(s.dir, fmt.Sprintf("%x.lst", sha256.Sum256([]byte(src)))), Status: "Ожидание"}
+		switch src {
+		case insideURL:
+			f.Host = "ITDog · Russia/inside-raw.lst"
+		case blockedURL:
+			f.Host = "RunetFreedom · ru-blocked.txt"
+		}
 		if src == afBase+"domains.lst" || src == afBase+"urls.lst" {
 			f.Host = src[len("https://"):]
 		}
 		if file, err := os.Open(f.path); err == nil {
 			info, _ := file.Stat()
-			names, bad, e := parseFeed(file)
+			names, bad, e := parseSource(src, file)
 			file.Close()
 			if e == nil && info != nil {
 				f.names = names
@@ -123,7 +129,7 @@ func parseFeed(r io.Reader) ([]string, int, error) {
 	bad := 0
 	for scan.Scan() {
 		raw, _, _ := strings.Cut(scan.Text(), "#")
-		name := strings.TrimSpace(raw)
+		name := strings.TrimPrefix(strings.TrimSpace(raw), "domain:")
 		if name == "" || strings.HasPrefix(name, "!") {
 			continue
 		}
@@ -197,7 +203,11 @@ func (s *runtimeState) record(e event) {
 }
 
 func download(ctx context.Context, f feed) (feed, error) {
+	var tag string
 	client := http.Client{Timeout: 3 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if t := releaseTag(r.URL.Path); t != "" && r.URL.Hostname() == "github.com" {
+			tag = t
+		}
 		if len(via) > 4 || r.URL.Scheme != "https" {
 			return http.ErrUseLastResponse
 		}
@@ -215,6 +225,16 @@ func download(ctx context.Context, f feed) (feed, error) {
 	if resp.StatusCode != 200 {
 		return f, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if tag == "" {
+		tag = releaseTag(resp.Request.URL.Path)
+	}
+	if f.source == insideURL || f.source == blockedURL {
+		current, ok := tagTime(tag)
+		previous, known := tagTime(f.Tag)
+		if !ok || time.Since(current) > 48*time.Hour || current.After(time.Now().Add(6*time.Hour)) || known && current.Before(previous) {
+			return f, fmt.Errorf("invalid or stale release")
+		}
+	}
 	temp, err := os.CreateTemp(filepath.Dir(f.path), ".feed-*")
 	if err != nil {
 		return f, err
@@ -229,7 +249,7 @@ func download(ctx context.Context, f feed) (feed, error) {
 	if _, err = temp.Seek(0, 0); err != nil {
 		return f, err
 	}
-	names, bad, err := parseFeed(temp)
+	names, bad, err := parseSource(f.source, temp)
 	if err != nil || len(names)*2 < f.Count {
 		return f, fmt.Errorf("invalid or truncated feed")
 	}
@@ -249,7 +269,7 @@ func download(ctx context.Context, f feed) (feed, error) {
 	if sum := hex.EncodeToString(h.Sum(nil)); sum != f.Hash {
 		f.Hash, f.Changed = sum, now
 	}
-	f.Tag = releaseTag(resp.Request.URL.Path)
+	f.Tag = tag
 	f.Updated = now
 	f.Status = "Готово"
 	return f, nil
