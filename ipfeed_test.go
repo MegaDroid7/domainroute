@@ -106,3 +106,16 @@ func TestIPBGP(t *testing.T) {
 	}
 	check(nil)
 }
+
+func TestMixedCIDR(t *testing.T) {
+	m := &ipManager{}
+	ps, n, err := m.parse(strings.NewReader("91.108.4.0/22\n2001:b28:f23d::/48\n149.154.160.0/20"))
+	if err != nil || n != 1 || len(ps) != 2 || ps[0].String() != "91.108.4.0/22" || ps[1].String() != "149.154.160.0/20" {
+		t.Fatal(ps, n, err)
+	}
+	for _, s := range []string{"2001:b28:f23d::/48", "8.8.8.8\n2001:xyz::/48", "8.8.8.8\n2001:db8::1/48"} {
+		if _, _, err := m.parse(strings.NewReader(s)); err == nil {
+			t.Fatal(s)
+		}
+	}
+}

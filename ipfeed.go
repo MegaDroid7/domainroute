@@ -133,6 +133,10 @@ func (m *ipManager) parse(r io.Reader) ([]netip.Prefix, int, error) {
 		}
 		p, e := prefix(s)
 		if e != nil || p != p.Masked() {
+			if v, err := netip.ParsePrefix(s); err == nil && v.Addr().Is6() && v == v.Masked() {
+				skip++
+				continue
+			}
 			return nil, skip, errors.New("неверный формат IP/CIDR")
 		}
 		if !m.safe(p) || seen[p] {
